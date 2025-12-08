@@ -1,0 +1,94 @@
+import pandas as pd
+from sklearn.metrics import mean_absolute_error
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import make_pipeline, Pipeline
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.ensemble import RandomForestRegressor
+from xgboost import XGBRegressor
+# Load data
+mb_data = pd.read_csv("/workspaces/random-model/melb_data.csv")
+y = mb_data['Price']
+X = mb_data.drop(['Price'], axis=1)
+train_X_full, val_X_full, train_y, val_y = train_test_split(X, y, train_size= 0.8, test_size=0.2, random_state=0)
+numerical_features = [cname for cname in train_X_full.columns if train_X_full[cname].dtype in ['int64', 'float64']]
+categorical_features = [cname for cname in train_X_full.columns if train_X_full[cname].nunique() < 10 and train_X_full[cname].dtype == "object"]
+#nunique looks for columns with few unique values as higher ones may skew the model and make it behave differently
+feature_names = numerical_features + categorical_features
+
+train_X_full = train_X_full[feature_names]
+val_X_full = val_X_full[feature_names]
+preprocess = ColumnTransformer(
+    [      #(name, transformer, column)
+        ("num", SimpleImputer(strategy="mean"), numerical_features),
+        ("cat", make_pipeline(SimpleImputer(strategy="most_frequent"), OneHotEncoder(handle_unknown="ignore")),
+         categorical_features), #make_pipline is used to chain multiple proccesing steps in order into one: SimpleImputer to OrdinalEncoder
+    ]
+)
+#train_X = preprocess.fit_transform(train_X_full)
+#val_X = preprocess.transform(val_X_full)
+
+#function to get the best tree size
+best_mae = float("inf")
+best_tree_size = None
+
+def get_mae(max_leaf_nodes, train_X, train_y, val_X, val_y):
+  temp_pipeline = Pipeline(steps=[
+    ("preprocess", preprocess),
+    ("model", RandomForestRegressor(n_estimators=300, max_leaf_nodes=max_leaf_nodes, random_state=0))
+  ])
+  temp_pipeline.fit(train_X, train_y)
+  val_predictions = temp_pipeline.predict(val_X)
+  return mean_absolute_error(val_y, val_predictions)
+#iterate through different tree sizes to find the best one
+for max_leaf_nodes in [5, 10, 50, 500, 1000, 5000, 10000, 20000]:
+  my_mae = get_mae(max_leaf_nodes, train_X_full, train_y, val_X_full, val_y)
+  print(f"Max leaf nodes: {max_leaf_nodes}\t\tMean Aboslute Error: {my_mae}")
+  if my_mae < best_mae:
+    best_mae = my_mae
+    best_tree_size = max_leaf_nodes
+#print the best tree size and make final model
+print(f"The best leaf nodes are: {best_tree_size}")
+rf_model = Pipeline(steps=[
+  ("preprocess", preprocess),
+  ('model', RandomForestRegressor(n_estimators=300, random_state=0, max_leaf_nodes=best_tree_size))])
+rf_model.fit(train_X_full, train_y)
+predicted = rf_model.predict(val_X_full)
+print(f"\nRandomForest manual fit MAE: {mean_absolute_error(val_y, predicted)}\n")
+difference = val_y - predicted
+comparison = pd.DataFrame({
+    "Actual Price": val_y,
+    "Predicted Price": predicted.round(),
+    "Difference": difference.round()
+})
+print(comparison.head(100))
+
+#corss validation for RF model
+print("\nCalculating cross validation scores...\n")
+rf_cv_model = Pipeline(steps=[
+    ("preprocess", preprocess),
+    ('model',RandomForestRegressor(n_estimators=300,random_state=0,max_leaf_nodes=best_tree_size))])
+scores = -1 * cross_val_score(rf_model, train_X_full, train_y, cv=5, scoring="neg_mean_absolute_error")
+print(f"These are the scores from each set: {scores}")
+print("RandomForest CV MAE mean:", scores.mean())
+
+#CV for xgboost model
+print("\nNow using XGBoost Regressor...\n")
+xgb_model = Pipeline(steps=[
+  ("preprocess", preprocess),
+  ('model',XGBRegressor(n_estimators=500, learning_rate=0.05, random_state=0))])
+xgb_model.fit(train_X_full, train_y) 
+xgb_model_predictions = xgb_model.predict(val_X_full)
+print("XGBoost manual fit MAE:", mean_absolute_error(val_y, xgb_model_predictions))
+print("\nCalculating cross validation scores for XGBoost model...\n")
+
+
+xgb_cv_model = XGBRegressor(
+n_estimators=500,
+learning_rate=0.05,
+random_state=0
+)
+xgb_scores = -1 * cross_val_score(xgb_model, train_X_full, train_y, cv=5, scoring="neg_mean_absolute_error")
+print(f"These are the scores from each set: {xgb_scores}")
+print("XGBoost CV MAE mean:", xgb_scores.mean())
